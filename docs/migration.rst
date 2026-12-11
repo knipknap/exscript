@@ -307,6 +307,9 @@ Other renamed or removed names:
   passwords as UTF-8; 2.x decoded them as latin-1. For non-ASCII passwords
   that were encoded as latin-1, pass ``password_encoding='latin-1'``.
 - ``SSH2.get_banner()`` returns the banner as text instead of bytes.
+- In the header lines of a mail template (:mod:`Exscript.util.mail`), a
+  placeholder whose value contains a line break raises a ``ValueError``,
+  and a list is joined with commas instead of put on separate lines.
 - Adapters that subclass ``Protocol`` must pass its arguments by
   keyword; new ones were inserted.
 

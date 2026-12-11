@@ -82,11 +82,12 @@ class _TemplateParser:
 
     # Tokens that include variables in a string may use this callback to
     # substitute the variable against its value.
-    def _variable_sub_cb(self, match: re.Match[str]) -> str:
+    def _variable_sub_cb(self, match: re.Match[str], separator: str = '\n') -> str:
         """
         Returns the replacement of the given placeholder, see
-        from_template_string(). Raises an Exception if the name is not a
-        valid variable name, or if the variable is not defined.
+        from_template_string(); the items of a list are joined with the given
+        separator. Raises an Exception if the name is not a valid variable
+        name, or if the variable is not defined.
         """
         escape = match.group(1)
         varname = match.group(2)
@@ -98,14 +99,27 @@ class _TemplateParser:
         if value is None:
             raise Exception('Undefined value for %s' % varname)
         elif hasattr(value, '__iter__') and not isinstance(value, str):
-            value = '\n'.join([str(v) for v in value])
+            value = separator.join([str(v) for v in value])
         return str(value)
+
+    def _header_sub_cb(self, match: re.Match[str]) -> str:
+        """
+        Like _variable_sub_cb(), for a header line: joins the items of a list
+        with commas, and raises a ValueError if the value has a line break,
+        which would add lines to the header.
+        """
+        value = self._variable_sub_cb(match, ', ')
+        if '\r' in value or '\n' in value:
+            msg = 'the value of %s has a line break, which a header line cannot contain'
+            raise ValueError(msg % match.group(2))
+        return value
 
     def parse(self, template: str, **kwargs: Any) -> str:
         """
         Returns the given template with the placeholders replaced by the
         values of the given variables. A line that ends with a space is
-        joined with the next line.
+        joined with the next line. The header lines at the start of the
+        template are replaced by _header_sub_cb().
         """
         self.tmpl_vars = kwargs
         output = ''
@@ -114,7 +128,13 @@ class _TemplateParser:
                 output += line
             else:
                 output += line + '\n'
-        return _string_re.sub(self._variable_sub_cb, output)
+        lines = output.split('\n')
+        in_header = True
+        for n, line in enumerate(lines):
+            in_header = in_header and _header_line_re.fullmatch(line) is not None
+            callback = self._header_sub_cb if in_header else self._variable_sub_cb
+            lines[n] = _string_re.sub(callback, line)
+        return '\n'.join(lines)
 
 
 def _get_user() -> str:
@@ -528,7 +548,10 @@ def from_template_string(string: str, **kwargs: Any) -> Mail:
     using the information.
 
     Placeholders of the form ``{name}`` are replaced by the value of the
-    variable with that name; the items of a list are put on separate lines.
+    variable with that name; the items of a list are put on separate lines,
+    or in the header lines at the start of the template, joined with commas,
+    as in ``To: {recipients}``. A value with a line break in a header line
+    raises a ValueError.
     A placeholder that is escaped with a backslash, ``\\{name}``, gives the
     text ``{name}``.
 

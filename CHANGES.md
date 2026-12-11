@@ -731,6 +731,11 @@ The names below refer to functions callable from templates, not protocol methods
   set themselves, invalid names, and values with a line break raise a `ValueError`.
   Before, a template with another field raised an `Exception`, and a field name with a
   hyphen ended the header, so that line and the rest of the header became the body.
+- **BREAKING - Line Breaks in Mail Header Values:** In the header lines at the start of
+  a mail template, a placeholder whose value contains a line break raises a
+  `ValueError`, and the items of a list are joined with commas, so `To: {recipients}`
+  works with a list. Before, the value added lines to the header, e.g. a `Bcc` field
+  from a host name with a line break, or ended the header there.
 - **Pseudo Protocol on Windows:** `pseudo://` URLs accept absolute Windows paths such
   as `pseudo://C:\devices\router.py`; the drive letter was taken for a port number.
 - **`Exscript.util.url.Url.from_string(None)`:** Raises a `TypeError` with the message

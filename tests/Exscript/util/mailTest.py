@@ -278,6 +278,21 @@ class mailTest(unittest.TestCase):
             with self.subTest(tmpl=tmpl):
                 self.assertRaisesRegex(Exception, error, from_template_string, tmpl)
 
+    def testFromTemplateStringHeaderValues(self):
+        from Exscript.util.mail import from_template_string
+
+        # In the header lines, a list is joined with commas, and a value cannot add a line.
+        tmpl = 'From: me@example.com\nTo: {rcpt}\nSubject: Status of {host}\n\n{hosts}'
+        rcpt = ['a@example.com', 'b@example.com']
+        mail = from_template_string(tmpl, rcpt=rcpt, host='r1', hosts=['r1', 'r2'])
+        self.assertEqual(mail.get_to(), rcpt)
+        self.assertEqual(mail.get_subject(), 'Status of r1')
+        self.assertEqual(mail.get_body(), 'r1\nr2')
+        for host in 'r1\nBcc: someone@example.org', 'r1\r\nBcc: someone@example.org':
+            with self.subTest(host=host):
+                with self.assertRaisesRegex(ValueError, 'value of host'):
+                    from_template_string(tmpl, rcpt=rcpt, host=host, hosts='')
+
     def testFromTemplateStringWithoutBody(self):
         from Exscript.util.mail import from_template_string
 
