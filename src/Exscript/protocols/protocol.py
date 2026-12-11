@@ -26,6 +26,8 @@ An abstract base class for all protocols.
 
 import codecs
 import contextlib
+import heapq
+import itertools
 import logging
 import os
 import re
@@ -146,6 +148,52 @@ def _ends_with_anchor(regex: re.Pattern[str]) -> bool:
     else:
         return False
     return (len(stem) - len(stem.rstrip('\\'))) % 2 == 0  # the anchor itself is not escaped
+
+
+# Error patterns with these may match differently in the whole response than in
+# one line, so they are tried on every line: \A, \Z and \z, lookarounds, atomic
+# groups, possessive quantifiers, and groups that turn re.MULTILINE off.
+_line_only_re = re.compile(r'\\[AZz]|\(\?<?[=!]|\(\?>|[*+?}]\+|\(\?[a-zA-Z]*-[a-zA-Z]*m')
+
+
+def _line_starts(text: str) -> Iterator[int]:
+    """
+    Yields the start of each line of text.split('\\n').
+    """
+    start = 0
+    while True:
+        yield start
+        end = text.find('\n', start)
+        if end < 0:
+            return
+        start = end + 1
+
+
+def _spanned_line_starts(text: str, pattern: re.Pattern[str]) -> Iterator[int]:
+    """
+    Searches the whole text for the pattern with re.MULTILINE, and yields
+    the start of each line that a match spans, in order.
+    """
+    multiline = re.compile(pattern.pattern, pattern.flags & ~re.DEBUG | re.MULTILINE)
+    for match in multiline.finditer(text):
+        start = text.rfind('\n', 0, match.start()) + 1
+        while True:
+            yield start
+            end = text.find('\n', start, match.end())
+            if end < 0:
+                break
+            start = end + 1
+
+
+def _error_line_starts(text: str, patterns: list[re.Pattern[str]]) -> Iterator[int]:
+    """
+    Yields the start of each line of text.split('\\n') that one of the
+    given patterns may match, in order and without splitting the text.
+    """
+    if any(_line_only_re.search(pattern.pattern) for pattern in patterns):
+        return _line_starts(text)
+    starts = heapq.merge(*(_spanned_line_starts(text, pattern) for pattern in patterns))
+    return (start for start, _ in itertools.groupby(starts))
 
 
 # Needed on module level as each host connection has its own thread.
@@ -1856,10 +1904,16 @@ class Protocol:
         if not error_prompts:
             return
         self._dbg(3, "Checking response for errors: %r", self.response)
-        for lineno, line in enumerate(self.get_response().split('\n'), start=1):
+        response = self.get_response()
+        lineno, counted = 1, 0
+        for start in _error_line_starts(response, error_prompts):
+            end = response.find('\n', start)
+            line = response[start:] if end < 0 else response[start:end]
             for prompt in error_prompts:
                 if not prompt.search(line):
                     continue
+                lineno += response.count('\n', counted, start)
+                counted = start
                 self._dbg(3, "Error prompt %r matches line %s: %r", prompt.pattern, lineno, line)
                 self._raise_on_response_with_errors(line)
 

@@ -8,6 +8,9 @@ import unittest.mock
 import uuid
 from functools import partial
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 from Exscript import Account, PrivateKey
 from Exscript.emulators import VirtualDevice
 from Exscript.protocols import Dummy, drivers
@@ -982,6 +985,138 @@ class DebugMessageTest(unittest.TestCase):
         self.assertEqual(logs.records[0].getMessage(), 'Matching Netconf capabilities: <data>')
 
 
+# The error patterns of all drivers, and patterns that may match differently in
+# the whole response than in one line.
+_error_patterns = sorted(
+    {pattern for driver in drivers.driver_map.values() for pattern in driver.error_re}
+    | set(drivers.driver_map['generic'].netconf_error_re)
+    | {
+        re.compile(pattern)
+        for pattern in (
+            r'^$',
+            r'\s*$',
+            r'error\s+x',
+            r'(?s)error.*x',
+            r'(?m)^%',
+            r'\berror\b',
+            r'\Berror',
+            r'\Aerror',
+            r'error\Z',
+            r'(?<!\s)error',
+            r'error(?!\s)',
+            r'error\s*+$',
+            r'(?>error\s*)$',
+            r'(?-m:^)error',
+        )
+    },
+    key=lambda pattern: (pattern.pattern, pattern.flags),
+)
+_response_parts = (
+    'error',
+    'ERROR: ',
+    'Invalid input',
+    'unknown command',
+    ' not found',
+    "at '^' marker.",
+    '%',
+    '% ',
+    '<rpc-error>',
+    'x',
+    ' ',
+    '\t',
+    '\r',
+    '\n',
+    '\r\n',
+)
+
+
+class ErrorCheckTest(unittest.TestCase):
+    """The error check passes each line that matches an error pattern on."""
+
+    def check(self, response, patterns):
+        """
+        Returns the lines that the error check passes to
+        _raise_on_response_with_errors(), and those that a check of every
+        line of the response passes.
+        """
+        conn = Protocol()
+        conn.set_error_prompt(patterns)
+        conn.response = response
+        lines = []
+        conn._raise_on_response_with_errors = lines.append  # returns, like Netconf's for warnings
+        conn._check_response_for_errors()
+        every_line = [
+            line
+            for line in conn.get_response().split('\n')
+            for pattern in conn.get_error_prompt()
+            if pattern.search(line)
+        ]
+        return lines, every_line
+
+    def testLines(self):
+        error = re.compile(r'^%?\s*(?:error|invalid)', re.I)
+        for response, expected in (
+            ('show x\nok\nfine', []),
+            ('show x\nerror first\nok', ['error first']),
+            ('show x\nok\n% Invalid input\nok', ['% Invalid input']),
+            ('show x\nok\nERROR last', ['ERROR last']),
+            ('show x\nerror a\nok\nerror b\n', ['error a', 'error b']),
+            ('show x\nok\n \n\t\nerror', ['error']),  # \s* matches across the line breaks
+            ('show x\r\nok\r\nerror\r\n', ['error']),
+            ('', []),
+            ('show x', []),
+        ):
+            with self.subTest(response=response):
+                lines, every_line = self.check(response, [error])
+                self.assertEqual(lines, expected)
+                self.assertEqual(lines, every_line)
+
+    def testPatternsThatMatchDifferentlyInTheWholeResponse(self):
+        # In the whole response, \s*+ and (?>...) keep the line break they take,
+        # \A, \Z and (?-m:^) match only at its ends, and lookarounds see the
+        # neighboring lines.
+        response = 'show x\n%error \nx error\n error\nerror'
+        for pattern in (
+            r'error\s*+$',
+            r'(?>error\s*)$',
+            r'(?-m:^)error',
+            r'\Aerror',
+            r'error\Z',
+            r'(?<!\s)error',
+            r'error(?!\s)',
+        ):
+            with self.subTest(pattern=pattern):
+                lines, every_line = self.check(response, [re.compile(pattern)])
+                self.assertTrue(lines)
+                self.assertEqual(lines, every_line)
+
+    def testLineNumbers(self):
+        conn = Protocol(debug=3)
+        conn.set_error_prompt(['error'])
+        conn.response = 'show x\nok\nerror a\nok\nerror b'
+        conn._raise_on_response_with_errors = lambda line: None
+        with self.assertLogs('Exscript.protocols.protocol', 'DEBUG') as logs:
+            conn._check_response_for_errors()
+        name = conn.get_driver().name
+        messages = [record.getMessage() for record in logs.records]
+        self.assertEqual(
+            [message for message in messages if 'matches line' in message],
+            [
+                "[%s] Error prompt 'error' matches line 2: 'error a'" % name,
+                "[%s] Error prompt 'error' matches line 4: 'error b'" % name,
+            ],
+        )
+
+    @settings(max_examples=1000, deadline=None)
+    @given(
+        st.lists(st.sampled_from(_response_parts), max_size=30).map(''.join),
+        st.lists(st.sampled_from(_error_patterns), min_size=1, max_size=3),
+    )
+    def testLikeACheckOfEveryLine(self, response, patterns):
+        lines, every_line = self.check(response, patterns)
+        self.assertEqual(lines, every_line)
+
+
 def suite():
     loader = unittest.TestLoader()
     return unittest.TestSuite(
@@ -989,6 +1124,7 @@ def suite():
             loader.loadTestsFromTestCase(ProtocolTest),
             loader.loadTestsFromTestCase(ConnectRateLimitTest),
             loader.loadTestsFromTestCase(DebugMessageTest),
+            loader.loadTestsFromTestCase(ErrorCheckTest),
         ]
     )
 

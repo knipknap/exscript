@@ -319,16 +319,18 @@ including those of the 2.9 development line. Breaking changes are marked with
   received data instead of a copy of all of it for each read: 8 MiB of output in
   1 KiB reads take 0.015 seconds instead of 9.4. The positions in the match object
   that the callback gets refer to the searched text, not to the whole buffer.
-- **Memory of Large Responses:** The receive buffer keeps the received text as a list of
-  strings instead of a `StringIO`, which CPython stores with 4 bytes per character once
-  it is read, and `expect()` takes the response out of the buffer without copying the
-  buffer once more. Receiving a 50 MB response with `execute()` needs at most 5.5 times
-  its size in memory instead of 7.5, or 4.3 instead of 6.3 if `stdout` discards the
-  output. `Exscript.util.buffer.MonitoredBuffer` keeps a file-like object that is passed
-  as `io` equal to its content, but reads only its own copy; without one, its `io`
-  attribute is `None` instead of a `StringIO`. Debug messages are formatted only if the
-  debug level shows them, so `expect()` no longer builds the `repr()` of the whole
-  response twice at debug level 0, which took a fifth of the time to receive it.
+- **Memory of Large Responses:** Receiving a 50 MB response with `execute()` needs at
+  most 4.2 times its size in memory instead of 7.5, or 3.0 instead of 6.3 if `stdout`
+  discards the output, and a third less time. The receive buffer keeps the received
+  text as a list of strings instead of a `StringIO`, which CPython stores with 4 bytes
+  per character once it is read, and `expect()` takes the response out of the buffer
+  without copying the buffer once more. The error check searches the whole response
+  once for each error pattern and checks only the lines that a match spans, instead of
+  splitting the response into lines. Debug messages are formatted only if the debug
+  level shows them; `expect()` built the `repr()` of the whole response twice also at
+  debug level 0. `Exscript.util.buffer.MonitoredBuffer` keeps a file-like object that
+  is passed as `io` equal to its content, but reads only its own copy; without one, its
+  `io` attribute is `None` instead of a `StringIO`.
 - **Free-Threaded Python:** `import Exscript` does not import lxml and ncclient,
   which NETCONF uses; NETCONF sessions and templates with RPCs import them when they
   need them, as lxml enables the GIL of free-threaded Python (3.14t). XML is parsed
