@@ -1630,11 +1630,14 @@ class Protocol:
             if not received:
                 self._raise_on_response_eof()
         self._dbg(2, 'Got a prompt, match was: %s' % repr(match.group()))
-        self.response = self._buffer.head(start)
         if flush:
-            self._buffer.pop(end)
+            # pop() copies only the response; head() would join the whole buffer.
+            self.response = self._buffer.pop(start)
+            self._buffer.pop(end - start)
             if self._sent_at is not None:
                 self._sent_at = max(0, self._sent_at - end)
+        else:
+            self.response = self._buffer.head(start)
         self._dbg(4, 'Response (flush=%s): %s' % (repr(flush), repr(self.response)))
         return n, match
 
@@ -1930,7 +1933,7 @@ class Protocol:
         """
         Raises TimeoutException with the last 200 characters of the buffer.
         """
-        buffer = str(self._buffer)[-200:]
+        buffer = self._buffer.tail(200)
         if buffer:
             buffer = '...' + buffer
         msg = 'Timeout while waiting for a response/prompt. Buffer: %s'
@@ -1941,7 +1944,7 @@ class Protocol:
         Raises ConnectionClosedException with the last 200 characters of the
         buffer.
         """
-        buffer = str(self._buffer)[-200:]
+        buffer = self._buffer.tail(200)
         if buffer:
             buffer = '...' + buffer
         msg = 'EOF while waiting for a response/prompt. Buffer: %s'

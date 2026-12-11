@@ -1,15 +1,32 @@
+import string
+import sys
+import threading
 import unittest
 from functools import partial
+from io import StringIO
 from tempfile import TemporaryFile
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 from Exscript.util.buffer import MonitoredBuffer
+
+TEXT = string.ascii_letters * 100
+
+# Operations on a buffer: append the given number of characters, or call the
+# method with the given count.
+operations = st.one_of(
+    st.tuples(st.just('append'), st.integers(0, 3) | st.integers(0, 2100)),
+    st.tuples(st.sampled_from(['pop', 'head', 'tail']), st.integers(-1, 2200)),
+    st.tuples(st.sampled_from(['str', 'clear']), st.none()),
+)
 
 
 class bufferTest(unittest.TestCase):
     CORRELATE = MonitoredBuffer
 
     def testConstructor(self):
-        MonitoredBuffer()
+        self.assertIsNone(MonitoredBuffer().io)
         with TemporaryFile() as f:
             MonitoredBuffer(f)
 
@@ -122,6 +139,86 @@ class bufferTest(unittest.TestCase):
         self.assertEqual(data.get('args')[0], 0)
         self.assertEqual(data.get('args')[1].group(0), 'abc')
         self.assertEqual(data.get('kwargs'), {})
+
+    def testAcrossAppends(self):
+        b = MonitoredBuffer()
+        for data in 'abc', 'd' * 2000, 'ef', 'g':
+            b.append(data)
+        text = 'abc' + 'd' * 2000 + 'efg'
+        self.assertEqual(b.size(), len(text))
+        self.assertEqual(b.tail(5), 'ddefg')
+        self.assertEqual(b.tail(2004), text[-2004:])
+        self.assertEqual(b.pop(2), 'ab')
+        self.assertEqual(b.pop(2002), 'c' + 'd' * 2000 + 'e')
+        self.assertEqual(b.head(-1), 'fg')
+        self.assertEqual(b.pop(-1), 'fg')
+        self.assertEqual((b.size(), str(b), b.tail(1)), (0, '', ''))
+
+    def testManyShortAppends(self):
+        b = MonitoredBuffer()
+        text = TEXT[:5000]
+        for char in text:
+            b.append(char)
+            self.assertEqual(b.tail(3), text[: b.size()][-3:])
+        self.assertEqual(b.tail(5000), text)
+        self.assertLess(len(b._chunks), 25)  # joined, not one string per append
+
+    @settings(max_examples=300, deadline=None)
+    @given(st.lists(operations, max_size=40))
+    def testLikeAString(self, ops):
+        io = StringIO()
+        b = MonitoredBuffer(io)
+        text = ''
+        for n, (op, count) in enumerate(ops):
+            if op == 'append':
+                data = TEXT[n : n + count]
+                b.append(data)
+                text += data
+            elif op == 'pop':
+                head = text if count < 0 else text[:count]
+                self.assertEqual(b.pop(count), head)
+                text = text[len(head) :]
+            elif op == 'head':
+                self.assertEqual(b.head(count), text if count < 0 else text[:count])
+            elif op == 'tail':
+                self.assertEqual(b.tail(count), text[-count:] if count > 0 else '')
+            elif op == 'str':
+                self.assertEqual(str(b), text)
+            else:
+                b.clear()
+                text = ''
+            self.assertEqual(b.size(), len(text))
+            self.assertEqual(io.getvalue(), text)
+        self.assertEqual(b.tail(len(text)), text)
+
+    def testAppendWhileReading(self):
+        switch_interval = sys.getswitchinterval()
+        self.addCleanup(sys.setswitchinterval, switch_interval)
+        sys.setswitchinterval(1e-6)
+        b = MonitoredBuffer()
+        piece = '0123456789'
+
+        def write():
+            for _ in range(20000):
+                b.append(piece)
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        self.addCleanup(writer.join)
+        while writer.is_alive():
+            tail = b.tail(25)
+            self.assertEqual(tail, (piece * 3)[len(piece * 3) - len(tail) :])
+            self.assertEqual(b.size() % len(piece), 0)
+        writer.join()
+        self.assertEqual(str(b), piece * 20000)
+
+    def testMonitorMatchesAcrossAppends(self):
+        b = MonitoredBuffer()
+        matches = []
+        b.add_monitor('abc', lambda index, match: matches.append(match.group()))
+        b.append('x' * 2000 + 'ab')
+        b.append('c')
+        self.assertEqual(matches, ['abc'])
 
     def testMonitorAfterPop(self):
         b = MonitoredBuffer()

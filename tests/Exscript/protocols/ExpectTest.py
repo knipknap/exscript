@@ -378,6 +378,14 @@ class ResponseTest(unittest.TestCase):
             str(cm.exception), "Timeout while waiting for a response/prompt. Buffer: ''"
         )
 
+    def testEndOfTheBufferInTheMessage(self):
+        conn = connect(['x' * 150, 'y' * 2000, 'z' * 100])
+        with self.assertRaises(ConnectionClosedException) as cm:
+            conn.expect('never')
+        buffer = '...' + 'y' * 100 + 'z' * 100
+        message = 'EOF while waiting for a response/prompt. Buffer: %r' % buffer
+        self.assertEqual(str(cm.exception), message)
+
     def testExecuteWithoutConsumingThePrompt(self):
         conn = connect(['show version\r\nrouter# '], driver='ios')
         conn.execute('show version', consume=False)

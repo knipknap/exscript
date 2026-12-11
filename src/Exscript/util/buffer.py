@@ -28,14 +28,20 @@ import functools
 import re
 import threading
 from collections.abc import Callable, Iterable
-from io import StringIO
-from typing import Any
+from typing import IO, Any
 
 from .cast import to_regexs
 
 # Monitors search only the tail of the buffer, but still see this many
 # characters before it, e.g. for \b or a lookbehind.
 _CONTEXT = 256
+# Appends shorter than _SMALL characters, e.g. of an echo that arrives
+# character by character, are joined in steps: every _MERGE strings of the
+# same step into one of the next step, and all of them once they add up to
+# _SMALL characters. So the buffer holds few strings, and each character is
+# copied only a few times.
+_SMALL = 1024
+_MERGE = 4
 
 
 def _locked[R](method: Callable[..., R]) -> Callable[..., R]:
@@ -60,32 +66,56 @@ class MonitoredBuffer:
     in ncclient's thread while the caller searches.
     """
 
-    def __init__(self, io: StringIO | None = None) -> None:
+    def __init__(self, io: IO[str] | None = None) -> None:
         """
         Constructor.
-        The data is stored in the given file-like object. If no object is
-        given, or the io argument is None, a new StringIO is used.
 
-        :type  io: io.StringIO
-        :param io: A file-like object that is used for storing the data; it
-            must have getvalue(), like StringIO.
+        :type  io: file-like object|None
+        :param io: A writable and seekable text file, such as a StringIO,
+            whose content the buffer keeps equal to its own: append() writes
+            to it, pop() rewrites it, and clear() truncates it. The buffer
+            never reads from it. Without one, the io attribute is None.
         """
-        if io is None:
-            self.io = StringIO('')
-        else:
-            self.io = io
+        self.io = io
         # Each monitor is a mutable list: the regular expressions, the
         # callback, the end of the last match, and the limit.
         self.monitors: list[list[Any]] = []
+        # The content is the concatenation of the chunks, so appending copies
+        # nothing. The last len(_steps) chunks, _run_size characters in all,
+        # come from short appends, and _steps has the step of each; see _SMALL.
+        self._chunks: list[str] = []
+        self._steps: list[int] = []
+        self._size = 0
+        self._run_size = 0
         self._lock = threading.RLock()
         self.clear()
+
+    def _joined(self) -> str:
+        """
+        Joins the chunks into one, which replaces them, and returns it.
+        """
+        if len(self._chunks) > 1:
+            self._chunks = [''.join(self._chunks)]
+            self._steps.clear()
+            self._run_size = 0
+        return self._chunks[0] if self._chunks else ''
+
+    def _join_run(self) -> None:
+        """
+        Joins the chunks of the short appends at the end into one.
+        """
+        count = len(self._steps)
+        if count > 1:
+            self._chunks[-count:] = [''.join(self._chunks[-count:])]
+        self._steps.clear()
+        self._run_size = 0
 
     @_locked
     def __str__(self) -> str:
         """
         Returns the content of the buffer.
         """
-        return self.io.getvalue()
+        return self._joined()
 
     @_locked
     def size(self) -> int:
@@ -95,7 +125,7 @@ class MonitoredBuffer:
         :rtype: int
         :return: The size of the buffer in bytes.
         """
-        return self.io.tell()
+        return self._size
 
     @_locked
     def head(self, bytes: int) -> str:
@@ -104,13 +134,10 @@ class MonitoredBuffer:
         The buffer remains unchanged.
 
         :type  bytes: int
-        :param bytes: The number of bytes to return.
+        :param bytes: The number of bytes to return; all if it is negative.
         """
-        oldpos = self.io.tell()
-        self.io.seek(0)
-        head = self.io.read(bytes)
-        self.io.seek(oldpos)
-        return head
+        text = self._joined()
+        return text if bytes < 0 else text[:bytes]
 
     @_locked
     def tail(self, bytes: int) -> str:
@@ -121,8 +148,21 @@ class MonitoredBuffer:
         :type  bytes: int
         :param bytes: The number of bytes to return.
         """
-        self.io.seek(max(0, self.size() - bytes))
-        return self.io.read()
+        if bytes <= 0:
+            return ''
+        chunks = self._chunks
+        first = len(chunks)
+        missing = bytes
+        if self._run_size <= missing:  # all chunks of the short appends at the end
+            first -= len(self._steps)
+            missing -= self._run_size
+        while missing > 0 and first:
+            first -= 1
+            missing -= len(chunks[first])
+        parts = chunks[first:]
+        if missing < 0:  # only the end of the first chunk
+            parts[0] = parts[0][-missing:]
+        return ''.join(parts)
 
     @_locked
     def pop(self, bytes: int) -> str:
@@ -130,14 +170,31 @@ class MonitoredBuffer:
         Like :class:`head()`, but also removes the head from the buffer.
 
         :type  bytes: int
-        :param bytes: The number of bytes to return and remove.
+        :param bytes: The number of bytes to return and remove; all if it
+            is negative.
         """
-        self.io.seek(0)
-        head = self.io.read(bytes)
-        tail = self.io.read()
-        self.io.seek(0)
-        self.io.write(tail)
-        self.io.truncate()
+        chunks = self._chunks
+        count = self._size if bytes < 0 else min(bytes, self._size)
+        covered = taken = 0
+        while taken < count:
+            taken += len(chunks[covered])
+            covered += 1
+        if taken > count:  # the last of the covered chunks is split
+            last = chunks[covered - 1]
+            cut = len(last) - (taken - count)
+            head = ''.join([*chunks[: covered - 1], last[:cut]])
+            chunks[:covered] = [last[cut:]]
+        else:
+            head = ''.join(chunks[:covered])
+            del chunks[:covered]
+        self._size -= count
+        # Keep the steps of the chunks of short appends that are left.
+        del self._steps[: max(0, len(self._steps) - len(chunks))]
+        self._run_size = min(self._run_size, self._size)
+        if self.io is not None:
+            self.io.seek(0)
+            self.io.truncate()
+            self.io.writelines(chunks)
         for item in self.monitors:
             item[2] = max(0, item[2] - len(head))
         return head
@@ -151,7 +208,22 @@ class MonitoredBuffer:
         :type  data: str
         :param data: The data that is appended.
         """
-        self.io.write(data)
+        if self.io is not None:
+            self.io.write(data)
+        if len(data) >= _SMALL:
+            self._join_run()
+            self._chunks.append(data)
+        elif data:
+            chunks, steps = self._chunks, self._steps
+            chunks.append(data)
+            steps.append(0)
+            self._run_size += len(data)
+            if self._run_size >= _SMALL:
+                self._join_run()
+            while len(steps) >= _MERGE and steps[-_MERGE] == steps[-1]:
+                chunks[-_MERGE:] = [''.join(chunks[-_MERGE:])]
+                steps[-_MERGE:] = [steps[-1] + 1]
+        self._size += len(data)
         if not self.monitors:
             return
 
@@ -177,8 +249,12 @@ class MonitoredBuffer:
         """
         Removes all data from the buffer.
         """
-        self.io.seek(0)
-        self.io.truncate()
+        if self.io is not None:
+            self.io.seek(0)
+            self.io.truncate()
+        self._chunks = []
+        self._steps.clear()
+        self._size = self._run_size = 0
         for item in self.monitors:
             item[2] = 0
 
