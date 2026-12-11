@@ -10,13 +10,14 @@ from functools import partial
 
 from Exscript import Account, PrivateKey
 from Exscript.emulators import VirtualDevice
-from Exscript.protocols import drivers
+from Exscript.protocols import Dummy, drivers
 from Exscript.protocols.exception import (
     ExpectCancelledException,
     InvalidCommandException,
     ProtocolException,
     TimeoutException,
 )
+from Exscript.protocols.osguesser import OsGuesser
 from Exscript.protocols.protocol import Protocol
 
 
@@ -939,12 +940,55 @@ class ConnectRateLimitTest(unittest.TestCase):
         self.assertEqual(sleep.call_count, 1)
 
 
+class _Formatted(str):
+    """A string that counts how often it is formatted for a message."""
+
+    count = 0
+
+    def __repr__(self):
+        self.count += 1
+        return '<data>'
+
+
+class DebugMessageTest(unittest.TestCase):
+    """Debug messages are formatted only if the debug level shows them."""
+
+    def testProtocol(self):
+        conn = Dummy(device=VirtualDevice('r1', echo=False, strict=False))
+        self.addCleanup(conn.close, force=True)
+        conn.connect('r1')
+        data = _Formatted('show version\r')
+        conn.send(data)  # debug level 0
+        self.assertEqual(data.count, 0)
+        conn.debug = 4
+        with self.assertLogs('Exscript.protocols', 'DEBUG') as logs:
+            conn.send(data)
+            conn._dbg(4, 'Sent 100%')  # a message without arguments is used as is
+        self.assertEqual(data.count, 1)
+        name = conn.get_driver().name
+        messages = [record.getMessage() for record in logs.records]
+        self.assertIn('[%s] Sending: <data>' % name, messages)
+        self.assertIn('[%s] Sent 100%%' % name, messages)
+
+    def testOsGuesser(self):
+        guesser = OsGuesser()
+        capabilities = _Formatted('urn:ietf:params:netconf:base:1.1')
+        guesser.check_netconf_capabilities(capabilities)  # debug level 0
+        self.assertEqual(capabilities.count, 0)
+        guesser.debug = 3
+        with self.assertLogs('Exscript.protocols.osguesser', 'DEBUG') as logs:
+            guesser.check_netconf_capabilities(capabilities)
+        self.assertEqual(capabilities.count, 1)
+        self.assertEqual(logs.records[0].getMessage(), 'Matching Netconf capabilities: <data>')
+
+
 def suite():
     loader = unittest.TestLoader()
     return unittest.TestSuite(
         [
             loader.loadTestsFromTestCase(ProtocolTest),
             loader.loadTestsFromTestCase(ConnectRateLimitTest),
+            loader.loadTestsFromTestCase(DebugMessageTest),
         ]
     )
 

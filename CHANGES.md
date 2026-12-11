@@ -326,7 +326,9 @@ including those of the 2.9 development line. Breaking changes are marked with
   its size in memory instead of 7.5, or 4.3 instead of 6.3 if `stdout` discards the
   output. `Exscript.util.buffer.MonitoredBuffer` keeps a file-like object that is passed
   as `io` equal to its content, but reads only its own copy; without one, its `io`
-  attribute is `None` instead of a `StringIO`.
+  attribute is `None` instead of a `StringIO`. Debug messages are formatted only if the
+  debug level shows them, so `expect()` no longer builds the `repr()` of the whole
+  response twice at debug level 0, which took a fifth of the time to receive it.
 - **Free-Threaded Python:** `import Exscript` does not import lxml and ncclient,
   which NETCONF uses; NETCONF sessions and templates with RPCs import them when they
   need them, as lxml enables the GIL of free-threaded Python (3.14t). XML is parsed

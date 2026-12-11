@@ -68,13 +68,21 @@ class OsGuesser:
         self._response_buffer = ''
         self._info = {"os": ("unknown", 0)}
 
-    def _dbg(self, level: int, msg: str, exc_info: bool | BaseException | None = None) -> None:
+    def _dbg(
+        self,
+        level: int,
+        msg: str,
+        *args: object,
+        exc_info: bool | BaseException | None = None,
+    ) -> None:
         """
         Logs the given message if the debug level is at least the given level.
+        Only then is the message formatted with the given arguments, as
+        ``msg % args``.
         """
         if level > self.debug:
             return
-        self._logger.debug(msg, exc_info=exc_info)
+        self._logger.debug(msg % args if args else msg, exc_info=exc_info)
 
     def reset(
         self, auth_buffer: str = '', protocol_buffer: str = '', response_buffer: str = ''
@@ -83,7 +91,7 @@ class OsGuesser:
         Reset the guesser state and optionally pre-populate the monitoring buffers.
         """
         msg = "Reset with new buffers: auth=%r, protocol=%r, response=%r"
-        self._dbg(2, msg % (auth_buffer, protocol_buffer, response_buffer))
+        self._dbg(2, msg, auth_buffer, protocol_buffer, response_buffer)
         self._init()
         self._auth_buffer = auth_buffer
         self._protocol_buffer = protocol_buffer
@@ -159,13 +167,13 @@ class OsGuesser:
             self._response_buffer += data
             # Stop looking if we are already 80 percent certain.
             if self.get('os', 80) in ('unknown', None):
-                self._dbg(3, "Matching received data: %r" % self._response_buffer)
+                self._dbg(3, "Matching received data: %r", self._response_buffer)
                 self.set_from_match('os', self._response_os_map, self._response_buffer)
             self._response_buffer = self._response_buffer[-self._buffer_limit :]
             return
 
         self._auth_buffer += data
-        self._dbg(3, "Matching authentication buffer: %r" % self._auth_buffer)
+        self._dbg(3, "Matching authentication buffer: %r", self._auth_buffer)
         self.set_from_match('os', self._auth_os_map, self._auth_buffer)
         self.set_from_match('os', self._response_os_map, self._auth_buffer)
         self._auth_buffer = self._auth_buffer[-self._buffer_limit :]
@@ -177,7 +185,7 @@ class OsGuesser:
         if not data:
             return
         self._protocol_buffer += data
-        self._dbg(3, "Matching protocol info: %r" % self._protocol_buffer)
+        self._dbg(3, "Matching protocol info: %r", self._protocol_buffer)
         self.set_from_match('os', self._protocol_os_map, self._protocol_buffer)
         self._protocol_buffer = self._protocol_buffer[-self._buffer_limit :]
 
@@ -191,5 +199,5 @@ class OsGuesser:
             return
         if not isinstance(capabilities, str):
             capabilities = "\n".join(capabilities)
-        self._dbg(3, "Matching Netconf capabilities: %r" % capabilities)
+        self._dbg(3, "Matching Netconf capabilities: %r", capabilities)
         self.set_from_match('os', self._netconf_os_map, capabilities)

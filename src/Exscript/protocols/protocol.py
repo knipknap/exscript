@@ -533,13 +533,22 @@ class Protocol:
         with self._write_lock:
             self._stderr = sys.stderr if value is None else value
 
-    def _dbg(self, level: int, msg: str, exc_info: bool | BaseException | None = None) -> None:
+    def _dbg(
+        self,
+        level: int,
+        msg: str,
+        *args: object,
+        exc_info: bool | BaseException | None = None,
+    ) -> None:
         """
         Logs the given message, with the name of the driver, if the debug
-        level is at least the given level.
+        level is at least the given level. Only then is the message formatted
+        with the given arguments, as ``msg % args``.
         """
         if level > self.debug:
             return
+        if args:
+            msg = msg % args
         msg = '[%s] %s' % (self.get_driver().name, msg)
         self._logger.debug(msg, exc_info=exc_info)
 
@@ -1552,7 +1561,7 @@ class Protocol:
         if self._sending_secret:
             self._dbg(4, 'Sending: <secret>')
         else:
-            self._dbg(4, 'Sending: %s' % repr(data))
+            self._dbg(4, 'Sending: %r', data)
         self._sent_at = self._buffer.size()  # before: Dummy answers within _send()
         self._send(data)
 
@@ -1629,7 +1638,7 @@ class Protocol:
                 self._raise_on_response_timeout()
             if not received:
                 self._raise_on_response_eof()
-        self._dbg(2, 'Got a prompt, match was: %s' % repr(match.group()))
+        self._dbg(2, 'Got a prompt, match was: %r', match.group())
         if flush:
             # pop() copies only the response; head() would join the whole buffer.
             self.response = self._buffer.pop(start)
@@ -1638,7 +1647,7 @@ class Protocol:
                 self._sent_at = max(0, self._sent_at - end)
         else:
             self.response = self._buffer.head(start)
-        self._dbg(4, 'Response (flush=%s): %s' % (repr(flush), repr(self.response)))
+        self._dbg(4, 'Response (flush=%r): %r', flush, self.response)
         return n, match
 
     def _search(
@@ -1846,13 +1855,12 @@ class Protocol:
         error_prompts = self.get_error_prompt()
         if not error_prompts:
             return
-        self._dbg(3, "Checking response for errors: %s" % repr(self.response))
+        self._dbg(3, "Checking response for errors: %r", self.response)
         for lineno, line in enumerate(self.get_response().split('\n'), start=1):
             for prompt in error_prompts:
                 if not prompt.search(line):
                     continue
-                args = repr(prompt.pattern), lineno, repr(line)
-                self._dbg(3, "Error prompt %s matches line %s: %s" % args)
+                self._dbg(3, "Error prompt %r matches line %s: %r", prompt.pattern, lineno, line)
                 self._raise_on_response_with_errors(line)
 
     def add_monitor(
