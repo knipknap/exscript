@@ -82,7 +82,8 @@ output can contain passwords, addresses, host names and customer data.
 ## Performance
 
 `uv run python tools/bench_bulk.py` measures the connection layer on loopback. CI fails if a
-result exceeds four times its target.
+time exceeds four times its target, or if receiving a response needs more than five times its
+size in memory.
 
 ## Releases
 

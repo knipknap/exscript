@@ -2,8 +2,9 @@
 """
 Connection-layer benchmarks on loopback (no real devices needed).
 
-Measures ``execute()`` with a large response over Telnet and SSH, NETCONF 1.1
-chunk reassembly, the SSH handshakes needed for one login when the IOS driver
+Measures ``execute()`` with a large response over Telnet and SSH (time, and
+the peak memory as a multiple of the response size), NETCONF 1.1 chunk
+reassembly, the SSH handshakes needed for one login when the IOS driver
 is detected, and the time of ``import Exscript``. With --check, it fails if a
 result exceeds its limit in LIMITS. Run from the repository root::
 
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 
 import paramiko
 
@@ -54,7 +56,7 @@ class Server(threading.Thread):
 
     def __init__(self, payload=b'', host_key=None, version=None, allowed='password'):
         super().__init__(daemon=True)
-        self.payload = payload
+        self.response = b'\r\n' + payload + PROMPT
         self.host_key = host_key  # None: plain TCP (Telnet without option negotiation)
         self.version = version
         self.allowed = allowed
@@ -97,8 +99,10 @@ class Server(threading.Thread):
                 while b'\r' in buf:
                     line, _, buf = buf.partition(b'\r')
                     line = line.strip(b'\n\x00')
-                    body = b'\r\n' + self.payload if line == b'show big' else b''
-                    sendall(line + body + PROMPT)
+                    sendall(line)
+                    # A memoryview: sendall() then copies no part of the response,
+                    # so the peak memory of the client is measured alone.
+                    sendall(memoryview(self.response) if line == b'show big' else PROMPT)
         except OSError:
             pass
 
@@ -116,6 +120,19 @@ def bench_execute(conn, server, size):
     assert len(conn.response) >= size, 'incomplete response'
     conn.close(force=True)
     return wall, cpu
+
+
+def bench_execute_memory(conn, server, size):
+    """Returns the peak memory of one ``execute('show big')``, in multiples of the response size."""
+    conn.connect('127.0.0.1', server.port)
+    conn.login(Account('admin', 'password', needs_lock=False))
+    tracemalloc.start()
+    conn.execute('show big')
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(conn.response) >= size, 'incomplete response'
+    conn.close(force=True)
+    return peak / size
 
 
 def bench_reassembly(size):
@@ -152,10 +169,13 @@ def bench_import():
 
 
 # Limits for --check, per MiB where they scale: loose enough that slower CI
-# machines pass, but quadratic regressions fail.
+# machines pass, but quadratic regressions fail. The peak memory is a multiple
+# of the response size and does not depend on the speed of the machine.
 LIMITS = {
     'telnet_execute_cpu_s': lambda mib: 0.5 * mib,
+    'telnet_execute_peak_x': lambda mib: 5,
     'ssh_execute_cpu_s': lambda mib: 0.3 * mib,
+    'ssh_execute_peak_x': lambda mib: 5,
     'netconf_reassembly_s': lambda mib: 0.025 * mib,
     'ios_login_handshakes': lambda mib: 3,
     'import_s': lambda mib: 0.5,
@@ -186,9 +206,12 @@ def main():
     ):
         server = Server(payload, **server_kwargs)
         runs = [bench_execute(make_conn(), server, size) for _ in range(args.runs)]
+        # Separate runs: tracing the memory slows the client down.
+        peaks = [bench_execute_memory(make_conn(), server, size) for _ in range(args.runs)]
         server.close()
         results[name + '_wall_s'] = round(statistics.median(r[0] for r in runs), 3)
         results[name + '_cpu_s'] = round(statistics.median(r[1] for r in runs), 3)
+        results[name + '_peak_x'] = round(statistics.median(peaks), 2)
 
     results['netconf_reassembly_s'] = round(
         statistics.median(bench_reassembly(size) for _ in range(args.runs)), 3
