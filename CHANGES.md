@@ -724,6 +724,13 @@ The names below refer to functions callable from templates, not protocol methods
 - **Escaped Placeholders in Mail Templates:** In the templates of `Exscript.util.mail`,
   a placeholder that is escaped with a backslash, `\{name}`, gives the text `{name}`.
   Before, it became `$name`.
+- **Additional Mail Header Fields:** The new argument `headers` of `Mail()` and the
+  new method `Mail.set_header()` add header fields such as `Reply-To`, `Message-ID` or
+  `X-Priority`, which `send()` and `get_smtp_header()` include; `Mail.get_headers()`
+  returns them. Templates may contain such fields, too. Names that `Mail` or `send()`
+  set themselves, invalid names, and values with a line break raise a `ValueError`.
+  Before, a template with another field raised an `Exception`, and a field name with a
+  hyphen ended the header, so that line and the rest of the header became the body.
 - **Pseudo Protocol on Windows:** `pseudo://` URLs accept absolute Windows paths such
   as `pseudo://C:\devices\router.py`; the drive letter was taken for a port number.
 - **`Exscript.util.url.Url.from_string(None)`:** Raises a `TypeError` with the message

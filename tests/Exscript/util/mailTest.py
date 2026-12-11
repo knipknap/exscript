@@ -134,6 +134,37 @@ class MailTest(unittest.TestCase):
     def testGetBody(self):
         pass  # see testSetBody()
 
+    def testSetHeader(self):
+        mail = Mail(sender='test', headers={'Reply-To': 'noc@example.com'})
+        self.assertEqual(mail.get_headers(), {'Reply-To': 'noc@example.com'})
+        mail.set_header('X-Priority', '1')
+        mail.set_header('reply-to', 'ops@example.com')  # replaces the field in any case
+        self.assertEqual(mail.get_headers(), {'X-Priority': '1', 'reply-to': 'ops@example.com'})
+        for name in 'Subject', 'bcc', 'Content-Type', 'MIME-Version', 'Bad Name', 'Grüße', '':
+            with self.subTest(name=name):
+                self.assertRaises(ValueError, mail.set_header, name, 'x')
+        for value in 'a\r\nBcc: other@example.com', 'a\nb', 'a\rb':
+            with self.subTest(value=value):
+                self.assertRaises(ValueError, mail.set_header, 'X-Test', value)
+        self.assertEqual(mail.get_headers(), {'X-Priority': '1', 'reply-to': 'ops@example.com'})
+
+    def testGetHeaders(self):
+        pass  # see testSetHeader()
+
+    def testSetFromTemplateStringWithOtherHeaders(self):
+        self.mail.set_from_template_string(
+            'To: user\nReply-To: noc@example.com\nImportance: high\nSubject: Hi\n\nbody'
+        )
+        self.assertEqual(self.mail.get_subject(), 'Hi')
+        self.assertEqual(self.mail.get_body(), 'body')
+        headers = {'Reply-To': 'noc@example.com', 'Importance': 'high'}
+        self.assertEqual(self.mail.get_headers(), headers)
+        self.assertEqual(
+            self.mail.get_smtp_header(),
+            'From: test\r\nTo: user\r\nCc: \r\nBcc: \r\nSubject: Hi\r\n'
+            'Reply-To: noc@example.com\r\nImportance: high\r\n',
+        )
+
     def testAddAttachment(self):
         self.assertEqual(self.mail.get_attachments(), [])
         self.mail.add_attachment('foo')
@@ -196,7 +227,13 @@ class mailTest(unittest.TestCase):
         self.checkResult(mail)
 
     def testSend(self):
-        mail = Mail(sender='me@example.com', to='you@example.com', subject='Report', body='Grüße')
+        mail = Mail(
+            sender='me@example.com',
+            to='you@example.com',
+            subject='Report',
+            body='Grüße',
+            headers={'Reply-To': 'noc@example.com', 'X-Priority': '1'},
+        )
         with mock.patch('smtplib.SMTP') as smtp:
             Exscript.util.mail.send(mail, 'mail.example.com')
         smtp.assert_called_once_with('mail.example.com')
@@ -204,6 +241,8 @@ class mailTest(unittest.TestCase):
         self.assertEqual((sender, rcpt), ('me@example.com', ['you@example.com']))
         message = email.message_from_string(text)
         self.assertEqual(message['Subject'], 'Report')
+        self.assertEqual(message['Reply-To'], 'noc@example.com')
+        self.assertEqual(message['X-Priority'], '1')
         self.assertEqual(message.get_payload()[0].get_payload(decode=True), 'Grüße'.encode())
         smtp.return_value.__exit__.assert_called_once()  # QUIT, and the connection is closed
 
@@ -231,7 +270,10 @@ class mailTest(unittest.TestCase):
         for tmpl, error in (
             ('From: me@example.com\n\n{hosts}', 'Undefined value for hosts'),
             ('From: me@example.com\n\n{1st}', '1st is not a variable name'),
-            ('From: me@example.com\nPriority: high\n\nbody', 'Invalid header field "priority"'),
+            (
+                'From: me@example.com\nContent-Type: text/html\n\nbody',
+                'Content-Type cannot be set as an additional header field',
+            ),
         ):
             with self.subTest(tmpl=tmpl):
                 self.assertRaisesRegex(Exception, error, from_template_string, tmpl)

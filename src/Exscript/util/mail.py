@@ -30,6 +30,7 @@ import re
 import smtplib
 import socket
 import time
+from collections.abc import Mapping
 from email import encoders
 from email.mime.audio import MIMEAudio
 from email.mime.base import MIMEBase
@@ -46,6 +47,22 @@ from Exscript.util.event import Event
 #
 _varname_re = re.compile(r'[a-z][\w_]*', re.I)
 _string_re = re.compile(r'(\\?){([\w_]+)}', re.I)
+_header_line_re = re.compile(r'([\w-]+): (.+)')
+# A header field name (RFC 5322): printable ASCII characters except the colon.
+_field_name_re = re.compile(r'[!-9;-~]+')
+# The fields that Mail sets itself, and those of the MIME structure that send() creates.
+_reserved_fields = frozenset(
+    (
+        'from',
+        'to',
+        'cc',
+        'bcc',
+        'subject',
+        'mime-version',
+        'content-type',
+        'content-transfer-encoding',
+    )
+)
 
 
 class _TemplateParser:
@@ -127,20 +144,19 @@ def _render_template(string: str, **vars: Any) -> str:
 def _is_header_line(line: str) -> bool:
     """
     Returns True if the given line of a mail template is a header line,
-    such as ``Subject: Hello``.
+    such as ``Subject: Hello`` or ``Reply-To: noc@example.com``.
     """
-    return re.match(r'^\w+: .+$', line) is not None
+    return _header_line_re.fullmatch(line) is not None
 
 
 def _get_var_from_header_line(line: str) -> tuple[str, str]:
     """
-    Returns the field name, in lower case, and the value of the given
-    header line.
+    Returns the field name and the value of the given header line.
     """
     # The caller checks the line with _is_header_line(), so it matches; the
     # cast is for the type checker.
-    match = cast(re.Match[str], re.match(r'^(\w+): (.+)$', line))
-    return match.group(1).strip().lower(), match.group(2).strip()
+    match = cast(re.Match[str], _header_line_re.fullmatch(line))
+    return match.group(1), match.group(2).strip()
 
 
 def _get_sender_from_template(string: str) -> str | None:
@@ -151,8 +167,8 @@ def _get_sender_from_template(string: str) -> str | None:
     for line in string.split('\n'):
         if not _is_header_line(line):
             break
-        key, value = _get_var_from_header_line(line)
-        if key == 'from':
+        name, value = _get_var_from_header_line(line)
+        if name.lower() == 'from':
             return value
     return None
 
@@ -187,6 +203,7 @@ class Mail:
         bcc: str | list[str] = '',
         subject: str = '',
         body: str = '',
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         """
         Creates a new email with the given values.
@@ -206,9 +223,12 @@ class Mail:
         :param subject: A subject line, passed to set_subject().
         :type  body: string
         :param body: The email body, passed to set_body().
+        :param headers: Additional header fields, such as
+            ``{'Reply-To': 'noc@example.com'}``, passed to set_header().
         """
         self.changed_event = Event()
         self.files: list[str] = []
+        self.headers: dict[str, str] = {}
         # The setters below set the fields; the casts are for the type checker.
         self.sender: str = cast(str, None)
         self.cc: list[str] = cast(list[str], None)
@@ -228,12 +248,15 @@ class Mail:
         self.set_bcc(bcc)
         self.set_subject(subject)
         self.set_body(body)
+        for name, value in (headers or {}).items():
+            self.set_header(name, value)
 
     def set_from_template_string(self, string: str) -> None:
         """
         Reads the given template (SMTP formatted) and sets all fields
-        accordingly. Raises an Exception if the template has a header
-        field other than From, To, Cc, Bcc and Subject.
+        accordingly. Header fields other than From, To, Cc, Bcc and Subject
+        are passed to set_header(), which raises a ValueError for an
+        invalid one.
 
         :type  string: string
         :param string: The template.
@@ -248,7 +271,8 @@ class Mail:
                 body += line + '\n'
                 in_header = False
                 continue
-            key, value = _get_var_from_header_line(line)
+            name, value = _get_var_from_header_line(line)
+            key = name.lower()
             if key == 'from':
                 self.set_sender(value)
             elif key == 'to':
@@ -260,7 +284,7 @@ class Mail:
             elif key == 'subject':
                 self.set_subject(value)
             else:
-                raise Exception('Invalid header field "%s"' % key)
+                self.set_header(name, value)
         self.set_body(body.strip())
 
     def set_sender(self, sender: str) -> None:
@@ -421,6 +445,37 @@ class Mail:
         """
         return self.body
 
+    def set_header(self, name: str, value: str) -> None:
+        """
+        Sets an additional header field, such as Reply-To, Message-ID or
+        X-Priority, replacing a field of the same name in any case.
+
+        :param name: The name of the field.
+        :param value: The value of the field.
+        :raises ValueError: If the name is not a valid field name or is one
+            of From, To, Cc, Bcc and Subject, which have their own setters, or
+            MIME-Version, Content-Type and Content-Transfer-Encoding, which
+            send() sets; or if the value contains a line break.
+        """
+        if not _field_name_re.fullmatch(name):
+            raise ValueError('%r is not a valid header field name' % name)
+        if name.lower() in _reserved_fields:
+            raise ValueError('%s cannot be set as an additional header field' % name)
+        if '\r' in value or '\n' in value:
+            raise ValueError('the value of the header field %s contains a line break' % name)
+        for key in [key for key in self.headers if key.lower() == name.lower()]:
+            del self.headers[key]
+        self.headers[name] = value
+        self.changed_event()
+
+    def get_headers(self) -> dict[str, str]:
+        """
+        Returns the additional header fields.
+
+        :return: The names and values of the fields.
+        """
+        return self.headers
+
     def get_smtp_header(self) -> str:
         """
         Returns the SMTP formatted header of the mail.
@@ -433,6 +488,8 @@ class Mail:
         header += "Cc: %s\r\n" % ',\r\n '.join(self.get_cc())
         header += "Bcc: %s\r\n" % ',\r\n '.join(self.get_bcc())
         header += "Subject: %s\r\n" % self.get_subject()
+        for name, value in self.get_headers().items():
+            header += "%s: %s\r\n" % (name, value)
         return header
 
     def get_smtp_mail(self) -> str:
@@ -479,11 +536,13 @@ def from_template_string(string: str, **kwargs: Any) -> Mail:
     current user, or an empty string if it is unknown) are defined by
     default. A line that ends with a space is joined with the next line. The
     header fields From, To, Cc, Bcc and Subject at the start of the template
-    set the fields of the mail; the rest of the template is the body.
+    set the fields of the mail; other header fields, such as
+    ``Reply-To: noc@example.com``, are passed to :meth:`Mail.set_header`.
+    The rest of the template is the body.
     Without a From header field, the sender is the default of :class:`Mail`,
     so a ValueError is raised if the name of the current user is unknown.
-    Raises an Exception if a placeholder names an undefined variable, or if
-    the template has another header field.
+    Raises an Exception if a placeholder names an undefined variable, and a
+    ValueError for an invalid header field.
 
     :type  string: str
     :param string: The SMTP formatted template.
@@ -567,6 +626,8 @@ def send(mail: Mail, server: str = 'localhost') -> None:
     message['From'] = mail.get_sender()
     message['To'] = ', '.join(mail.get_to())
     message['Cc'] = ', '.join(mail.get_cc())
+    for name, value in mail.get_headers().items():
+        message[name] = value
     message.preamble = 'Your mail client is not MIME aware.'
 
     # MIMEText also takes the body as bytes, which its stub does not declare;
